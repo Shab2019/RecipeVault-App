@@ -3,9 +3,15 @@ import path from "path";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
 import csv from "csv-parser";
+
 import Recipe from "./models/Recipe.js";
+import indianRecipes from "./data/indianRecipes.js";
 
 dotenv.config();
+
+// =====================================================
+// CONFIG
+// =====================================================
 
 const CSV_FILE = path.join(
   process.cwd(),
@@ -13,14 +19,11 @@ const CSV_FILE = path.join(
   "1M_Final.csv"
 );
 
-// Start with 25,000 good unique recipes.
-// We can increase this later after testing MongoDB storage.
 const MAX_NEW_RECIPES = 25000;
 
-// IMPORTANT:
-// Keep false because your existing 615 recipes should stay.
+// Keep FALSE.
+// Your existing recipes will NOT be deleted.
 const CLEAR_EXISTING_DATA = false;
-
 
 // =====================================================
 // HELPERS
@@ -33,23 +36,16 @@ const normalizeText = (value) => {
     .replace(/\s+/g, " ");
 };
 
-
 const cleanTitle = (value) => {
   return String(value || "")
     .replace(/\s+/g, " ")
     .trim();
 };
 
-
 // =====================================================
-// PARSE DATASET LISTS
+// PARSE CSV LISTS
 // =====================================================
 
-// Your CSV stores lists like:
-//
-// ['potato', 'onion', 'tomato']
-//
-// This parser handles that format.
 const parseList = (value) => {
   if (!value) return [];
 
@@ -57,54 +53,47 @@ const parseList = (value) => {
 
   if (!text) return [];
 
-  // Remove outer brackets
-  if (text.startsWith("[") && text.endsWith("]")) {
+  if (
+    text.startsWith("[") &&
+    text.endsWith("]")
+  ) {
     text = text.slice(1, -1);
   }
 
   const result = [];
+
   let current = "";
   let quote = null;
-  let escaped = false;
 
   for (let i = 0; i < text.length; i++) {
     const char = text[i];
 
-    if (escaped) {
-      current += char;
-      escaped = false;
+    if (
+      (char === "'" || char === '"') &&
+      quote === null
+    ) {
+      quote = char;
       continue;
     }
 
-    if (char === "\\") {
-      current += char;
-      escaped = true;
+    if (
+      char === quote
+    ) {
+      quote = null;
       continue;
     }
 
-    // Start/end quoted item
-    if (char === "'" || char === '"') {
-      if (quote === null) {
-        quote = char;
-        continue;
-      }
-
-      if (quote === char) {
-        quote = null;
-        continue;
-      }
-    }
-
-    // Item separator
-    if (char === "," && quote === null) {
-      const cleaned = current.trim();
+    if (
+      char === "," &&
+      quote === null
+    ) {
+      const cleaned = current
+        .trim()
+        .replace(/^['"]|['"]$/g, "")
+        .trim();
 
       if (cleaned) {
-        result.push(
-          cleaned
-            .replace(/^['"]|['"]$/g, "")
-            .trim()
-        );
+        result.push(cleaned);
       }
 
       current = "";
@@ -126,72 +115,30 @@ const parseList = (value) => {
   return result.filter(Boolean);
 };
 
-
 // =====================================================
-// IMAGE HANDLING
+// IMAGE
 // =====================================================
 
-// These are curated images for important Indian dishes.
-// We use these instead of allowing obviously wrong images.
-const curatedImages = {
-  "prawn biryani":
-    "https://commons.wikimedia.org/wiki/Special:Redirect/file/Prawn_Biryani.jpg",
-
-  "fish tikka":
-    "https://commons.wikimedia.org/wiki/Special:Redirect/file/Fish_Tikka.JPG",
-
-  "amritsari fish":
-    "https://commons.wikimedia.org/wiki/Special:Redirect/file/Amritsari_Fried_Fish-_Amritsar-Punjab_IMG_04.jpg",
-};
-
-
-// Check whether the dataset has an actual URL.
 const isValidImageUrl = (url) => {
   if (!url) return false;
 
   const value = String(url).trim();
 
-  if (
-    !value.startsWith("http://") &&
-    !value.startsWith("https://")
-  ) {
-    return false;
-  }
-
-  const invalidWords = [
-    "placeholder",
-    "no-image",
-    "no_image",
-    "default-image",
-    "default_image",
-  ];
-
-  return !invalidWords.some((word) =>
-    value.toLowerCase().includes(word)
+  return (
+    value.startsWith("http://") ||
+    value.startsWith("https://")
   );
 };
 
-
 const getImage = (title, datasetImage) => {
-  const normalizedTitle = normalizeText(title);
-
-  // First use curated image if we have one.
-  if (curatedImages[normalizedTitle]) {
-    return curatedImages[normalizedTitle];
-  }
-
-  // Otherwise use the dataset image.
   if (isValidImageUrl(datasetImage)) {
     return String(datasetImage).trim();
   }
 
-  // Safe generic fallback.
-  // Better than displaying a broken image.
   return `https://placehold.co/900x600?text=${encodeURIComponent(
     title || "Recipe"
   )}`;
 };
-
 
 // =====================================================
 // CATEGORY
@@ -208,7 +155,6 @@ const detectCategory = (
     } ${ingredients.join(" ")}`
   );
 
-  // Strong non-veg indicators
   const nonVegWords = [
     "chicken",
     "mutton",
@@ -237,7 +183,6 @@ const detectCategory = (
     return "Non-Vegetarian";
   }
 
-  // Dataset classification
   if (
     text.includes("vegetarian") ||
     text.includes("vegan")
@@ -248,40 +193,38 @@ const detectCategory = (
   return "Other";
 };
 
-
 // =====================================================
 // MEAL TYPE
 // =====================================================
 
-const detectMealType = (mealType) => {
-  const value = normalizeText(mealType);
+const detectMealType = (value) => {
+  const text = normalizeText(value);
 
-  if (value.includes("breakfast")) {
+  if (text.includes("breakfast")) {
     return "Breakfast";
   }
 
-  if (value.includes("lunch")) {
+  if (text.includes("lunch")) {
     return "Lunch";
   }
 
-  if (value.includes("dinner")) {
+  if (text.includes("dinner")) {
     return "Dinner";
   }
 
   if (
-    value.includes("snack") ||
-    value.includes("appetizer")
+    text.includes("snack") ||
+    text.includes("appetizer")
   ) {
     return "Snack";
   }
 
-  if (value.includes("dessert")) {
+  if (text.includes("dessert")) {
     return "Dessert";
   }
 
   return "Other";
 };
-
 
 // =====================================================
 // DIFFICULTY
@@ -291,26 +234,22 @@ const detectDifficulty = (
   ingredients,
   instructions
 ) => {
-  const ingredientCount = ingredients.length;
-  const instructionCount = instructions.length;
-
   if (
-    ingredientCount <= 8 &&
-    instructionCount <= 6
+    ingredients.length <= 8 &&
+    instructions.length <= 6
   ) {
     return "Easy";
   }
 
   if (
-    ingredientCount <= 15 &&
-    instructionCount <= 12
+    ingredients.length <= 15 &&
+    instructions.length <= 12
   ) {
     return "Medium";
   }
 
   return "Hard";
 };
-
 
 // =====================================================
 // NUMBER
@@ -324,314 +263,314 @@ const numberOrZero = (value) => {
     : 0;
 };
 
+// =====================================================
+// ADD CURATED INDIAN RECIPES
+// =====================================================
+
+const addIndianRecipes = async () => {
+  console.log("");
+  console.log(
+    "Adding curated Indian recipes..."
+  );
+
+  let added = 0;
+  let skipped = 0;
+
+  for (const recipe of indianRecipes) {
+    const exists = await Recipe.findOne({
+      title: recipe.title,
+    });
+
+    if (exists) {
+      skipped++;
+      continue;
+    }
+
+    const normalizedIngredients =
+      recipe.ingredients.map(
+        (ingredient) =>
+          normalizeText(ingredient)
+      );
+
+    await Recipe.create({
+      ...recipe,
+      normalizedIngredients,
+    });
+
+    added++;
+  }
+
+  console.log(
+    `Indian recipes added: ${added}`
+  );
+
+  console.log(
+    `Indian recipes already existed: ${skipped}`
+  );
+};
 
 // =====================================================
-// MAIN
+// IMPORT CSV
 // =====================================================
 
-const seedRecipes = async () => {
-  try {
-    console.log("Connecting to MongoDB...");
-
-    await mongoose.connect(
-      process.env.MONGO_URI
-    );
-
-    console.log("MongoDB connected.");
-
-
-    // -------------------------------------------------
-    // Existing recipes
-    // -------------------------------------------------
-
-    const existingRecipes = await Recipe.find(
-      {},
-      {
-        title: 1,
-      }
-    ).lean();
-
-    const existingTitles = new Set(
-      existingRecipes.map((recipe) =>
-        normalizeText(recipe.title)
-      )
+const importCSVRecipes = async () => {
+  if (!fs.existsSync(CSV_FILE)) {
+    console.log("");
+    console.log(
+      `CSV not found: ${CSV_FILE}`
     );
 
     console.log(
-      `Existing recipes: ${existingTitles.size}`
+      "Skipping CSV import."
     );
 
+    return;
+  }
 
-    // -------------------------------------------------
-    // Optional clear
-    // -------------------------------------------------
+  console.log("");
+  console.log(
+    "Reading CSV recipes..."
+  );
 
-    if (CLEAR_EXISTING_DATA) {
-      console.log(
-        "WARNING: Clearing existing recipes..."
+  const existingRecipes = await Recipe.find(
+    {},
+    { title: 1 }
+  ).lean();
+
+  const existingTitles = new Set(
+    existingRecipes.map((recipe) =>
+      normalizeText(recipe.title)
+    )
+  );
+
+  let processed = 0;
+  let imported = 0;
+  let duplicates = 0;
+  let skipped = 0;
+
+  let batch = [];
+
+  const insertBatch = async () => {
+    if (!batch.length) return;
+
+    try {
+      await Recipe.insertMany(
+        batch,
+        {
+          ordered: false,
+        }
       );
-
-      await Recipe.deleteMany({});
-
-      existingTitles.clear();
-
+    } catch (error) {
       console.log(
-        "Existing recipes deleted."
+        "Some recipes in the batch were skipped."
       );
     }
 
+    batch = [];
+  };
 
-    // -------------------------------------------------
-    // Tracking
-    // -------------------------------------------------
-
-    const seenTitles = new Set(
-      existingTitles
-    );
-
-    let processed = 0;
-    let imported = 0;
-    let duplicates = 0;
-    let skipped = 0;
-    let missingImages = 0;
-
-    let batch = [];
-
-
-    // -------------------------------------------------
-    // Insert batch
-    // -------------------------------------------------
-
-    const insertBatch = async () => {
-      if (batch.length === 0) {
-        return;
-      }
-
-      try {
-        await Recipe.insertMany(
-          batch,
-          {
-            ordered: false,
-          }
+  await new Promise(
+    (resolve, reject) => {
+      const stream = fs
+        .createReadStream(CSV_FILE)
+        .pipe(
+          csv({
+            mapHeaders: ({
+              header,
+            }) => header.trim(),
+          })
         );
-      } catch (error) {
-        console.log(
-          "Some batch records were skipped:",
-          error.message
-        );
-      }
 
-      batch = [];
-    };
+      stream.on(
+        "data",
+        async (row) => {
+          stream.pause();
 
+          try {
+            if (
+              imported >=
+              MAX_NEW_RECIPES
+            ) {
+              stream.destroy();
 
-    // -------------------------------------------------
-    // Read CSV
-    // -------------------------------------------------
+              await insertBatch();
 
-    await new Promise(
-      (resolve, reject) => {
-        const stream = fs
-          .createReadStream(CSV_FILE)
-          .pipe(
-            csv({
-              mapHeaders: ({
-                header,
-              }) => header.trim(),
-            })
-          );
+              resolve();
 
+              return;
+            }
 
-        stream.on(
-          "data",
-          async (row) => {
-            stream.pause();
+            processed++;
 
-            try {
-              processed++;
+            // ---------------------------------------------
+            // TITLE
+            // ---------------------------------------------
 
-              // Stop after our configured limit.
-              if (
-                imported >=
-                MAX_NEW_RECIPES
-              ) {
-                stream.destroy();
+            const title = cleanTitle(
+              row.title
+            );
 
-                await insertBatch();
+            if (!title) {
+              skipped++;
+              stream.resume();
+              return;
+            }
 
-                resolve();
+            const normalizedTitle =
+              normalizeText(title);
 
-                return;
-              }
+            // ---------------------------------------------
+            // DUPLICATE
+            // ---------------------------------------------
 
+            if (
+              existingTitles.has(
+                normalizedTitle
+              )
+            ) {
+              duplicates++;
+              stream.resume();
+              return;
+            }
 
-              // -------------------------------------------------
-              // TITLE
-              // -------------------------------------------------
+            // ---------------------------------------------
+            // INGREDIENTS
+            // ---------------------------------------------
 
-              const title =
-                cleanTitle(row.title);
+            const ingredients =
+              parseList(
+                row.ingredients
+              );
 
-              if (!title) {
-                skipped++;
-                stream.resume();
-                return;
-              }
+            const nerIngredients =
+              parseList(row.NER);
 
-              const normalizedTitle =
-                normalizeText(title);
+            const finalIngredients =
+              nerIngredients.length
+                ? nerIngredients
+                : ingredients;
 
+            if (
+              finalIngredients.length === 0
+            ) {
+              skipped++;
+              stream.resume();
+              return;
+            }
 
-              // -------------------------------------------------
-              // DUPLICATE
-              // -------------------------------------------------
+            // ---------------------------------------------
+            // INSTRUCTIONS
+            // ---------------------------------------------
 
-              if (
-                seenTitles.has(
-                  normalizedTitle
+            const instructions =
+              parseList(
+                row.instructions
+              );
+
+            if (
+              instructions.length === 0
+            ) {
+              skipped++;
+              stream.resume();
+              return;
+            }
+
+            // ---------------------------------------------
+            // CATEGORY
+            // ---------------------------------------------
+
+            const category =
+              detectCategory(
+                row.primary_classification,
+                row.secondary_classification,
+                finalIngredients
+              );
+
+            // ---------------------------------------------
+            // MEAL TYPE
+            // ---------------------------------------------
+
+            const mealType =
+              detectMealType(
+                row.meal_type
+              );
+
+            // ---------------------------------------------
+            // TAGS
+            // ---------------------------------------------
+
+            const tags = [];
+
+            if (
+              row.primary_classification
+            ) {
+              tags.push(
+                String(
+                  row.primary_classification
+                ).trim()
+              );
+            }
+
+            if (
+              row.secondary_classification
+            ) {
+              tags.push(
+                ...parseList(
+                  row.secondary_classification
                 )
-              ) {
-                duplicates++;
-                stream.resume();
-                return;
-              }
+              );
+            }
 
+            // ---------------------------------------------
+            // RECIPE
+            // ---------------------------------------------
 
-              // -------------------------------------------------
-              // INGREDIENTS
-              // -------------------------------------------------
+            const recipe = {
+              title,
 
-              const ingredients =
-                parseList(
-                  row.ingredients
-                );
+              image: getImage(
+                title,
+                row.image1
+              ),
 
-              const nerIngredients =
-                parseList(row.NER);
+              description:
+                `${title} recipe with ${finalIngredients
+                  .slice(0, 5)
+                  .join(", ")}.`,
 
-              // Prefer NER for matching.
-              // Fall back to full ingredients.
-              const finalIngredients =
-                nerIngredients.length > 0
-                  ? nerIngredients
-                  : ingredients;
+              cuisine:
+                "International",
 
+              category,
 
-              if (
-                finalIngredients.length === 0
-              ) {
-                skipped++;
-                stream.resume();
-                return;
-              }
+              mealType,
 
-
-              // -------------------------------------------------
-              // INSTRUCTIONS
-              // -------------------------------------------------
-
-              const instructions =
-                parseList(
-                  row.instructions
-                );
-
-
-              if (
-                instructions.length === 0
-              ) {
-                skipped++;
-                stream.resume();
-                return;
-              }
-
-
-              // -------------------------------------------------
-              // IMAGE
-              // -------------------------------------------------
-
-              if (
-                !isValidImageUrl(
-                  row.image1
-                )
-              ) {
-                missingImages++;
-              }
-
-              const image =
-                getImage(
-                  title,
-                  row.image1
-                );
-
-
-              // -------------------------------------------------
-              // CATEGORY
-              // -------------------------------------------------
-
-              const category =
-                detectCategory(
-                  row.primary_classification,
-                  row.secondary_classification,
-                  finalIngredients
-                );
-
-
-              // -------------------------------------------------
-              // MEAL TYPE
-              // -------------------------------------------------
-
-              const mealType =
-                detectMealType(
-                  row.meal_type
-                );
-
-
-              // -------------------------------------------------
-              // DIFFICULTY
-              // -------------------------------------------------
-
-              const difficulty =
+              difficulty:
                 detectDifficulty(
                   finalIngredients,
                   instructions
-                );
+                ),
 
+              cookTime: 30,
 
-              // -------------------------------------------------
-              // TAGS
-              // -------------------------------------------------
+              servings: 2,
 
-              const tags = [];
+              ingredients:
+                finalIngredients,
 
-              if (
-                row.primary_classification
-              ) {
-                tags.push(
-                  String(
-                    row.primary_classification
-                  ).trim()
-                );
-              }
+              normalizedIngredients:
+                finalIngredients.map(
+                  (ingredient) =>
+                    normalizeText(
+                      ingredient
+                    )
+                ),
 
-              if (
-                row.secondary_classification
-              ) {
-                const secondary =
-                  parseList(
-                    row.secondary_classification
-                  );
+              tags,
 
-                tags.push(
-                  ...secondary
-                );
-              }
+              instructions,
 
-
-              // -------------------------------------------------
-              // NUTRITION
-              // -------------------------------------------------
-
-              const nutrition = {
+              nutrition: {
                 calories:
                   numberOrZero(
                     row.energy_kcal_per_serving
@@ -651,150 +590,174 @@ const seedRecipes = async () => {
                   numberOrZero(
                     row.fat_g_per_serving
                   ),
-              };
+              },
+            };
 
+            batch.push(recipe);
 
-              // -------------------------------------------------
-              // RECIPE
-              // -------------------------------------------------
+            existingTitles.add(
+              normalizedTitle
+            );
 
-              const recipe = {
-                title,
+            imported++;
 
-                image,
-
-                description:
-                  `${title} recipe with ${finalIngredients
-                    .slice(0, 5)
-                    .join(", ")}.`,
-
-                cuisine:
-                  "International",
-
-                category,
-
-                mealType,
-
-                difficulty,
-
-                // The dataset doesn't reliably provide
-                // cook time.
-                cookTime: 30,
-
-                servings: 2,
-
-                ingredients:
-                  finalIngredients,
-
-                tags,
-
-                instructions,
-
-                nutrition,
-              };
-
-
-              batch.push(recipe);
-
-              seenTitles.add(
-                normalizedTitle
-              );
-
-              imported++;
-
-
-              // -------------------------------------------------
-              // Insert every 500 recipes
-              // -------------------------------------------------
-
-              if (batch.length >= 500) {
-                await insertBatch();
-
-                console.log(
-                  `Imported: ${imported} | Processed: ${processed}`
-                );
-              }
-
-            } catch (error) {
-              console.error(
-                `Row ${processed} skipped:`,
-                error.message
-              );
-
-              skipped++;
-            }
-
-            stream.resume();
-          }
-        );
-
-
-        stream.on(
-          "end",
-          async () => {
-            try {
+            if (batch.length >= 500) {
               await insertBatch();
-              resolve();
-            } catch (error) {
-              reject(error);
+
+              console.log(
+                `Imported: ${imported} | Processed: ${processed}`
+              );
             }
+          } catch (error) {
+            console.error(
+              `Row ${processed} skipped:`,
+              error.message
+            );
+
+            skipped++;
           }
-        );
 
+          stream.resume();
+        }
+      );
 
-        stream.on(
-          "error",
-          (error) => {
+      stream.on(
+        "end",
+        async () => {
+          try {
+            await insertBatch();
+            resolve();
+          } catch (error) {
             reject(error);
           }
-        );
-      }
+        }
+      );
+
+      stream.on(
+        "error",
+        (error) => {
+          reject(error);
+        }
+      );
+    }
+  );
+
+  console.log("");
+  console.log(
+    "CSV import completed."
+  );
+
+  console.log(
+    `CSV rows processed: ${processed}`
+  );
+
+  console.log(
+    `CSV recipes imported: ${imported}`
+  );
+
+  console.log(
+    `CSV duplicates skipped: ${duplicates}`
+  );
+
+  console.log(
+    `CSV invalid recipes skipped: ${skipped}`
+  );
+};
+
+// =====================================================
+// MAIN
+// =====================================================
+
+const seedRecipes = async () => {
+  try {
+    console.log(
+      "======================================"
     );
 
+    console.log(
+      "      RECIPEVAULT DATABASE SEED"
+    );
+
+    console.log(
+      "======================================"
+    );
+
+    console.log(
+      "Connecting to MongoDB..."
+    );
+
+    await mongoose.connect(
+      process.env.MONGO_URI
+    );
+
+    console.log(
+      "MongoDB connected."
+    );
 
     // -------------------------------------------------
-    // RESULTS
+    // OPTIONAL CLEAR
     // -------------------------------------------------
+
+    if (CLEAR_EXISTING_DATA) {
+      console.log(
+        "WARNING: deleting all recipes..."
+      );
+
+      await Recipe.deleteMany({});
+
+      console.log(
+        "All recipes deleted."
+      );
+    }
+
+    // -------------------------------------------------
+    // CSV
+    // -------------------------------------------------
+
+    await importCSVRecipes();
+
+    // -------------------------------------------------
+    // INDIAN RECIPES
+    // -------------------------------------------------
+
+    await addIndianRecipes();
+
+    // -------------------------------------------------
+    // FINAL COUNT
+    // -------------------------------------------------
+
+    const totalRecipes =
+      await Recipe.countDocuments();
+
+    const indianCount =
+      await Recipe.countDocuments({
+        cuisine: "Indian",
+      });
 
     console.log("");
     console.log(
       "======================================"
     );
-    console.log(
-      "       RECIPE IMPORT COMPLETED"
-    );
-    console.log(
-      "======================================"
-    );
 
     console.log(
-      `Rows processed: ${processed}`
-    );
-
-    console.log(
-      `New recipes imported: ${imported}`
-    );
-
-    console.log(
-      `Duplicates skipped: ${duplicates}`
-    );
-
-    console.log(
-      `Invalid recipes skipped: ${skipped}`
-    );
-
-    console.log(
-      `Missing/bad images handled: ${missingImages}`
-    );
-
-    console.log(
-      `Maximum configured recipes: ${MAX_NEW_RECIPES}`
+      "        DATABASE SEED COMPLETE"
     );
 
     console.log(
       "======================================"
     );
 
+    console.log(
+      `Total recipes: ${totalRecipes}`
+    );
+
+    console.log(
+      `Indian recipes: ${indianCount}`
+    );
+
+    console.log(
+      "======================================"
+    );
 
     await mongoose.connection.close();
 
@@ -802,11 +765,13 @@ const seedRecipes = async () => {
       "MongoDB connection closed."
     );
 
+    process.exit(0);
   } catch (error) {
+    console.error("");
     console.error(
-      "Recipe import failed:",
-      error
+      "Recipe seeding failed:"
     );
+    console.error(error);
 
     try {
       await mongoose.connection.close();
@@ -815,6 +780,5 @@ const seedRecipes = async () => {
     process.exit(1);
   }
 };
-
 
 seedRecipes();

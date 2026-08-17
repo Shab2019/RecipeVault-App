@@ -24,6 +24,27 @@ const recipeSchema = new mongoose.Schema(
       trim: true,
     },
 
+    // NEW
+    region: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // NEW
+    diet: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
+    // NEW
+    dishType: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     category: {
       type: String,
       required: true,
